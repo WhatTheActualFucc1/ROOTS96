@@ -302,6 +302,37 @@ float detectPitchYin(const float* samples, int n, double sampleRate) {
     const float hz = static_cast<float>(sampleRate / static_cast<double>(betterTau));
     return (hz >= 32.0f && hz <= 1200.0f) ? hz : 0.0f;
 }
+
+int getLogoFrameIndex(bool powerOn, bool rageMode) noexcept {
+    if (!powerOn)
+        return 0; // серый спрайт в байпасе
+    return rageMode ? 2 : 1; // 1 = Jungle (жёлтый), 2 = Rage (красный)
+}
+
+juce::Image extractFrameSafe(const juce::Image& strip, int frameIndex, int frames = 3) {
+    if (!strip.isValid() || frames <= 0)
+        return {};
+
+    const int w = strip.getWidth();
+    const int h = strip.getHeight();
+    const int idx = juce::jlimit(0, frames - 1, frameIndex);
+
+    juce::Rectangle<int> src;
+    if (h >= w && frames > 1) {
+        const int frameH = h / frames;
+        src = { 0, idx * frameH, w, frameH };
+    } else if (w > h && frames > 1) {
+        const int frameW = w / frames;
+        src = { idx * frameW, 0, frameW, h };
+    } else {
+        src = { 0, 0, w, h };
+    }
+
+    juce::Image out(juce::Image::ARGB, src.getWidth(), src.getHeight(), true);
+    juce::Graphics og(out);
+    og.drawImageAt(strip, -src.getX(), -src.getY());
+    return out;
+}
 } // namespace
 
 Roots96AudioProcessorEditor::Roots96AudioProcessorEditor(Roots96AudioProcessor& p)
@@ -822,9 +853,10 @@ void Roots96AudioProcessorEditor::timerCallback() {
         return "JUNGLE";
     }();
 
-    const bool pwr = (!toggles.empty() && toggles[0].button)
-                         ? toggles[0].button->getToggleState()
-                         : true;
+    auto* powerRawTimer = audioProcessor.apvts.getRawParameterValue("power");
+    const bool pwr = powerRawTimer != nullptr
+                         ? (powerRawTimer->load() >= 0.5f)
+                         : ((!toggles.empty() && toggles[0].button) ? toggles[0].button->getToggleState() : true);
 
     bool needsRepaint = false;
     if (chIdx != lastChannelIndex || pwr != lastPowerState) {
@@ -1753,9 +1785,10 @@ void Roots96AudioProcessorEditor::paint(juce::Graphics& g) {
     }();
 
     const bool rageMode = isRageChannel(channelIndex, channelName);
-    const bool powerOn = (!toggles.empty() && toggles[0].button)
-                             ? toggles[0].button->getToggleState()
-                             : true;
+    auto* powerRaw = audioProcessor.apvts.getRawParameterValue("power");
+    const bool powerOn = powerRaw != nullptr
+                             ? (powerRaw->load() >= 0.5f)
+                             : ((!toggles.empty() && toggles[0].button) ? toggles[0].button->getToggleState() : true);
     const juce::Colour neutralAccent = powerOn ? juce::Colour(0xffd8ccb6)
                                                : juce::Colour(0xff6b707a);
     const juce::Colour ledAccent = powerOn
@@ -1802,19 +1835,13 @@ void Roots96AudioProcessorEditor::paint(juce::Graphics& g) {
         g.setColour(juce::Colour(0xf20b0c0f));
         g.fillRoundedRectangle(chassis.toFloat(), 4.0f);
 
-        // Use the authored three-state bezel/logo artwork: neutral, Jungle gold, Rage red.
-        // The bezel strip includes the vent field and central illuminated badge as one composition.
-        const int channelFrame = powerOn ? (rageMode ? 2 : 1) : 0;
+        const int badgeFrame = getLogoFrameIndex(powerOn, rageMode);
+
         if (logoBezelSprite.isValid()) {
-            const auto bezelFrame = Roots96Ui::extractStripFrame(logoBezelSprite, channelFrame, 3);
+            const auto bezelFrame = extractFrameSafe(logoBezelSprite, badgeFrame, 3);
             if (bezelFrame.isValid()) {
+                g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
                 g.drawImage(bezelFrame, chassis.toFloat(), juce::RectanglePlacement::stretchToFit);
-                if (powerOn) {
-                    const auto glow = chassis.toFloat().reduced(chassis.getWidth() * 0.29f,
-                                                               chassis.getHeight() * 0.16f);
-                    g.setColour(ledAccent.withAlpha(0.10f));
-                    g.fillRoundedRectangle(glow.expanded(8.0f, 5.0f), 8.0f);
-                }
             }
         } else {
             g.setColour(juce::Colour(0x22ffffff));
@@ -1832,16 +1859,25 @@ void Roots96AudioProcessorEditor::paint(juce::Graphics& g) {
 
         if (!headBadgeRect.isEmpty()) {
             if (logoSprite.isValid()) {
-                const auto logoFrame = Roots96Ui::extractStripFrame(logoSprite, channelFrame, 3);
+                const auto logoFrame = extractFrameSafe(logoSprite, badgeFrame, 3);
                 if (logoFrame.isValid()) {
                     auto target = headBadgeRect.toFloat();
                     const float aspect = static_cast<float>(logoFrame.getWidth()) /
                                          static_cast<float>(logoFrame.getHeight());
                     const float fittedW = juce::jmin(target.getWidth(), target.getHeight() * aspect);
                     const float fittedH = fittedW / aspect;
-                    target = juce::Rectangle<float>(target.getCentreX() - fittedW * 0.5f,
-                                                    target.getCentreY() - fittedH * 0.5f,
-                                                    fittedW, fittedH);
+                    target = juce::Rectangle<float>(
+                        std::round(target.getCentreX() - fittedW * 0.5f),
+                        std::round(target.getCentreY() - fittedH * 0.5f),
+                        std::round(fittedW),
+                        std::round(fittedH));
+
+                    if (powerOn) {
+                        g.setColour(ledAccent.withAlpha(0.14f));
+                        g.fillRoundedRectangle(target.expanded(10.0f, 6.0f), 8.0f);
+                    }
+
+                    g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
                     g.drawImage(logoFrame, target, juce::RectanglePlacement::centred);
                 }
             } else {
