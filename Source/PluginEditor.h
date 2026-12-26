@@ -127,7 +127,9 @@ private:
 
     class SpriteLookAndFeel : public juce::LookAndFeel_V4 {
     public:
-        SpriteLookAndFeel(juce::Image knobStrip, juce::Image buttonStrip);
+        explicit SpriteLookAndFeel(juce::Image knobStrip,
+                                 juce::Image buttonStrip,
+                                 int numKnobFrames = 0);
 
         void setAccentColour(juce::Colour c) noexcept { accentColour = c; }
         void drawRotarySlider(juce::Graphics& g, int x, int y, int width, int height,
@@ -144,6 +146,7 @@ private:
     private:
         juce::Image knobStrip;
         juce::Image buttonStrip;
+        int knobFrameCount = 0;
         juce::Colour accentColour { 0xffe0b84c };
     };
 
